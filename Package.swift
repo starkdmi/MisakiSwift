@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.0
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
@@ -9,9 +9,23 @@ let package = Package(
     .iOS(.v18), .macOS(.v15)
   ],
   products: [
+    // No explicit `type:`. A library that names one takes the choice away from
+    // every consumer, and `.dynamic` in particular is unsafe for this package:
+    // MisakiSwift links MLX, MLXNN, MLXUtilsLibrary and ZIPFoundation, so a dylib
+    // carries its own copies of their Objective-C classes. Any host that also links
+    // MLX - which is every reason to use a Kokoro G2P library - then loads two sets
+    // of the same classes and the runtime says so:
+    //
+    //   objc[...]: Class _TtC5MLXNN8Upsample is implemented in both
+    //   libMisakiSwift.dylib and <host>. This may cause spurious casting failures
+    //   and mysterious crashes.
+    //
+    // It does. In AudioToolSwift it segfaults the XCTest process partway through a
+    // run, and produces a CLI that links but cannot launch because MLX.framework is
+    // not on its rpath. Omitting `type:` lets SwiftPM link it statically into each
+    // consumer, which resolves both.
     .library(
       name: "MisakiSwift",
-      type: .dynamic,
       targets: ["MisakiSwift"]
     ),
   ],
