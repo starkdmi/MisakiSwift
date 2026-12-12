@@ -321,7 +321,7 @@ final public class EnglishG2P {
     var words: [Any] = []
     var currency: String? = nil
     
-    for (i, token) in tokens.enumerated() {
+    for token in tokens {
       let needsSplit = (token.`_`.alias == nil && token.phonemes == nil)
       var subtokens: [MToken] = []
       if needsSplit {
@@ -342,12 +342,19 @@ final public class EnglishG2P {
       for j in 0..<subtokens.count {
         let token = subtokens[j]
       
+        // NLTagger can call a decimal or a grouped amount OtherWord.
+        // Bind the symbol to just the next amount, even before punctuation.
+        let symbol = currency
+        currency = nil
         if token.`_`.alias != nil || token.phonemes != nil {
-          // Do nothing at his point
-        } else if token.tag == .otherWord, Lexicon.currencies[token.text] != nil {
+          // Preserve an explicit pronunciation.
+        } else if Lexicon.currencies[token.text] != nil {
           currency = token.text
           token.phonemes = ""
           token.`_`.rating = 4
+        } else if let symbol, token.text.contains(where: { $0.isNumber }) {
+          token.tag = .number
+          token.`_`.currency = symbol
         } else if token.tag == .dash || (token.tag == .punctuation && token.text == "–") {
           token.phonemes = "—"
           token.`_`.rating = 3
@@ -358,12 +365,6 @@ final public class EnglishG2P {
             token.phonemes = token.text.filter { EnglishG2P.punctuactions.contains($0) }
           }
           token.`_`.rating = 4
-        } else if currency != nil {
-          if token.tag != .number {
-            currency = nil
-          } else if j + 1 == subtokens.count && (i + 1 == tokens.count || tokens[i + 1].tag != .number) {
-            token.`_`.currency = currency
-          }
         } else if j > 0 && j < subtokens.count - 1 && token.text == "2" {
           let prev = subtokens[j - 1].text
           let next = subtokens[j + 1].text
@@ -393,6 +394,48 @@ final public class EnglishG2P {
     }
   }
    
+  // NLTagger gives both tenses the same verb tag. Use the dictionary's
+  // past pronunciation only with evidence in the surrounding clause.
+  private func isPastRead(_ tokens: [MToken], at index: Int) -> Bool {
+    guard tokens[index].tag == .verb else { return false }
+
+    func word(_ token: MToken) -> String {
+      token.text.lowercased().replacingOccurrences(of: "’", with: "'")
+    }
+    func inClause(_ token: MToken) -> Bool {
+      token.tag != .sentenceTerminator && token.tag != .conjunction &&
+        ![";", ":", "—"].contains(token.text) && word(token) != "read"
+    }
+    let before = tokens[..<index].reversed().prefix(6).prefix(while: inClause)
+    let after = tokens.dropFirst(index + 1).prefix(8).prefix(while: inClause)
+
+    // A past auxiliary can still govern a bare infinitive ("did you read").
+    let base = ["to", "do", "does", "did", "can", "could", "will", "would",
+                "shall", "should", "may", "might", "must"]
+    for token in before.prefix(3) {
+      let text = word(token)
+      // Contractions may arrive as one token or as "have" and "n't".
+      if text == "n't" { continue }
+      let auxiliary = text.hasSuffix("n't") ? String(text.dropLast(3)) : text
+      if ["have", "has", "had", "was", "were", "is", "are", "been"].contains(auxiliary)
+          || text.hasSuffix("'ve") { return true }
+      if base.contains(text) || text.hasSuffix("n't") || text.hasSuffix("'ll") { return false }
+      if token.tag != .adverb && token.tag != .pronoun && text != "not" { break }
+    }
+
+    // Without an auxiliary, third-person singular present would be "reads".
+    if let subject = before.first, ["he", "she", "it"].contains(word(subject)) { return true }
+
+    let times = ["night", "week", "weekend", "month", "year"]
+    for words in [before.reversed().map(word), after.map(word)] {
+      if words.contains("yesterday") || words.contains("ago") { return true }
+      if zip(words, words.dropFirst()).contains(where: { $0 == "last" && times.contains($1) }) {
+        return true
+      }
+    }
+    return false
+  }
+
   // Turns the text into phonemes that can then be fed to text-to-speech (TTS) engine for converting to audio
   public func phonemize(text: String, performPreprocess: Bool = true) -> (String, [MToken]) {
     let pre: PreprocessTuple
@@ -404,6 +447,13 @@ final public class EnglishG2P {
 
     var tokens = tokenize(preprocessedText: pre)
     tokens = foldLeft(tokens)
+    for (index, token) in tokens.enumerated() where token.text.lowercased() == "read" {
+      if token.phonemes == nil, token.`_`.alias == nil, isPastRead(tokens, at: index),
+         let pronunciation = lexicon.pastRead(stress: token.`_`.stress) {
+        token.phonemes = pronunciation
+        token.`_`.rating = 4
+      }
+    }
     
     let words = retokenize(tokens)
     

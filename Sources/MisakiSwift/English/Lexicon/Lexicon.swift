@@ -121,6 +121,11 @@ final class Lexicon {
     return phoneticString
   }
   
+  func pastRead(stress: Double?) -> String? {
+    let variants = golds["read"] as? [String: String]
+    return Lexicon.applyStress(variants?["VBD"], stress: stress)
+  }
+
   func transcribe(_ token: MToken, ctx: TokenContext) -> (String?, Int?) {
     var word = token.text
     if let alias = token.`_`.alias { word = alias }
@@ -200,7 +205,8 @@ final class Lexicon {
       return lookup(sym, tag: nil, stress: nil, ctx: ctx)
     } else if word.trimmingCharacters(in: CharacterSet(charactersIn: ".")).contains(".") {
       let parts = word.split(separator: ".")
-      if parts.map({ $0.count }).max() ?? 0 < 3 {
+      // A short dotted number such as 7.5 is not an initialism.
+      if parts.allSatisfy({ $0.count < 3 && $0.allSatisfy(\.isLetter) }) {
         return getNNP(word)
       }
     } else if word == "a" || word == "A" {
@@ -466,7 +472,7 @@ final class Lexicon {
         splits = num.split(whereSeparator: { !$0.isLetter }).map(String.init)
       } else {
         if let val = Decimal(string: num) {
-          splits = num2Words.convert(val).split(separator: " ").map(String.init)
+          splits = num2Words.convert(val).split(whereSeparator: { !$0.isLetter }).map(String.init)
         } else {
           splits = num.split(whereSeparator: { !$0.isLetter }).map(String.init)
         }
@@ -536,26 +542,29 @@ final class Lexicon {
         first = false
       }
     } else if let curr = currency, let units = Lexicon.currencies[curr], isCurrency(word) {
-          var pairs: [(Int, String)] = []
-          let parts = word.replacingOccurrences(of: ",", with: "").split(separator: ".")
-          let a = parts.indices.contains(0) ? Int(parts[0]) ?? 0 : 0
-          let b = parts.indices.contains(1) ? Int(parts[1]) ?? 0 : 0
-          pairs = [(a, units.0), (b, units.1)].filter { _ in true }
-          if pairs.count > 1 {
-              if pairs[1].0 == 0 { pairs = Array(pairs.prefix(1)) }
-              else if pairs[0].0 == 0 { pairs = Array(pairs.suffix(1)) }
+      // Parse the amount as decimal digits. A single fractional digit is
+      // tenths of the major unit, so $1.5 and $1.50 have the same value.
+      let parts = word.replacingOccurrences(of: ",", with: "")
+        .split(separator: ".", omittingEmptySubsequences: false)
+      let major = Int(parts[0]) ?? 0
+      let fraction = parts.count > 1 ? parts[1] : ""
+      let minor = (Int(fraction) ?? 0) * (fraction.count == 1 ? 10 : 1)
+      var pairs: [(Int, String)] = []
+      if major != 0 || minor == 0 { pairs.append((major, units.0)) }
+      if minor != 0 { pairs.append((minor, units.1)) }
+
+      for (i, (num, unit)) in pairs.enumerated() {
+        if i > 0 { appendLookup("and", s: nil) }
+        extend_num(String(num), first: i == 0)
+        if num != 1 && unit != "pence" {
+          if let plural = stem_s(unit + "s", tag: nil, stress: nil, ctx: nil).0 {
+            result.append((plural, 4))
           }
-      
-          for (i, (num, unit)) in pairs.enumerated() {
-              if i > 0 { appendLookup("and", s: nil) }
-              extend_num(String(num), first: i == 0)
-              if abs(num) != 1 && unit != "pence" {
-                  if let s = stem_s(unit + "s", tag: nil, stress: nil, ctx: nil).0 { result.append((s, 4)) }
-              } else {
-                  appendLookup(unit, s: nil)
-              }
-          }
-      } else {
+        } else {
+          appendLookup(unit, s: nil)
+        }
+      }
+    } else {
         if isPlainDigits(word) {
           if let n = Int(word) { word = num2Words.convert(Decimal(n), to: .decimal) }
         } else if !word.contains(".") {
@@ -570,7 +579,9 @@ final class Lexicon {
                 let tail = num.dropFirst().compactMap { Int(String($0)) }.map { num2Words.convert(Decimal($0)) }.joined(separator: " ")
                 word = "point " + tail
             } else {
-              if let d = Double(num) { word = num2Words.convert(Decimal(d)) }
+              if let value = Decimal(string: num, locale: Locale(identifier: "en_US_POSIX")) {
+                word = num2Words.convert(value)
+              }
             }
         }
         
